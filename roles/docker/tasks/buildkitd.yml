@@ -20,10 +20,13 @@
   register: docker_registries_ca
 
 - name: Ensure Docker certs.d exists
-  when: >
+  when: >-
     docker.buildkitd.registries | length > 0
     and
-    docker_registries_ca.results | map(attribute='stat.exists') | list
+    (docker_registries_ca.results
+      | selectattr('item.name', 'equalto', item.name)
+      | map(attribute='stat.exists')
+      | first | default(false))
   tags: [docker, config]
   become: true
   ansible.builtin.file:
@@ -35,10 +38,13 @@
   loop: "{{ docker.buildkitd.registries }}"
 
 - name: Copy CA Certs
-  when: >
+  when: >-
     docker.buildkitd.registries | length > 0
     and
-    docker_registries_ca.results | map(attribute='stat.exists') | list
+    (docker_registries_ca.results
+      | selectattr('item.name', 'equalto', item.name)
+      | map(attribute='stat.exists')
+      | first | default(false))
   tags: [docker, config]
   become: true
   ansible.builtin.copy:
@@ -50,10 +56,10 @@
   loop: "{{ docker.buildkitd.registries }}"
 
 - name: Copy buildkitd config
-  when: >
+  when: >-
     docker.buildkitd.registries | length > 0
     and
-    docker_registries_ca.results | map(attribute='stat.exists') | list
+    (docker_registries_ca.results | map(attribute='stat.exists') | list is all)
   tags: [docker, config]
   become: true
   ansible.builtin.template:
