@@ -1,0 +1,5 @@
+# code: language=ansible
+---
+- name: vault-backup daemon-reload # noqa name[casing]
+  ansible.builtin.systemd:
+    daemon_reload: true

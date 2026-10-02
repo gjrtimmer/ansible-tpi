@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Vault raft snapshot
+
+[Timer]
+OnCalendar={{ vault_backup.schedule }}
+RandomizedDelaySec={{ vault_backup.random_delay }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

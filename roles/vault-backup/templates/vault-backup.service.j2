@@ -1,0 +1,9 @@
+[Unit]
+Description=Vault raft snapshot (leader only)
+Wants=network-online.target
+After=network-online.target vault.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/vault-backup.env
+ExecStart=/usr/local/sbin/vault-backup

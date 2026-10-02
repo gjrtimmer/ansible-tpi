@@ -1,0 +1,29 @@
+# code: language=yaml
+---
+vault_backup:
+  # Install the timer on every host in the `vault` group. The script only
+  # takes a snapshot when the local node is the active (leader) node.
+  enabled: true
+  # Existing autofs mount from the `nfs` role (autofs: label nld, key `backup`,
+  # remote datacore.local:/volume1/k3s/backup). Nothing is mounted by this role;
+  # the script touches the path to trigger autofs and refuses to write unless
+  # it is really NFS.
+  mount: /mnt/nfs/nld/backup
+  # Directory (relative to `mount`) that receives the snapshots.
+  subdir: nld/vault
+  retention_days: 30
+  # systemd OnCalendar expression + random spread so nodes do not collide.
+  schedule: "*-*-* 00:30:00"
+  random_delay: 5m
+  # Local Vault listener the script talks to.
+  tls:
+    enabled: true
+    ca: /etc/vault.d/chain.crt
+    crt: /etc/vault.d/server.crt
+    key: /etc/vault.d/server.key
+  # Optional Healthchecks-style URL. Pinged on success, `<url>/fail` on failure.
+  healthcheck_url: ""
+
+# Token with the `vault-backup` policy (see README). Required, supply it via
+# ansible-vault; never commit it in plain text.
+# vault_backup_token: ""

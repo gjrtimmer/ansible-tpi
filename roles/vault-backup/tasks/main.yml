@@ -1,0 +1,70 @@
+# code: language=ansible
+---
+- name: Check backup token is provided
+  when: vault_backup.enabled
+  ansible.builtin.assert:
+    that:
+      - vault_backup_token is defined
+      - vault_backup_token | length > 0
+    fail_msg: "vault_backup_token is required (see roles/vault-backup/README.md)"
+    quiet: true
+
+# The script uses curl for the /sys/health leader check. Ubuntu ships it, so
+# only verify it (no apt run, which would need a working apt cache).
+- name: Check curl is installed
+  when: vault_backup.enabled
+  check_mode: false
+  changed_when: false
+  ansible.builtin.command: which curl
+
+- name: Deploy backup environment
+  when: vault_backup.enabled
+  no_log: true
+  ansible.builtin.template:
+    src: vault-backup.env.j2
+    dest: /etc/vault-backup.env
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Deploy backup script
+  when: vault_backup.enabled
+  ansible.builtin.template:
+    src: vault-backup.sh.j2
+    dest: /usr/local/sbin/vault-backup
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Deploy systemd units
+  when: vault_backup.enabled
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vault-backup.service
+    - vault-backup.timer
+  notify: vault-backup daemon-reload
+
+- name: Flush handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start backup timer
+  when: vault_backup.enabled
+  ansible.builtin.systemd:
+    name: vault-backup.timer
+    enabled: true
+    state: started
+  # In --check the unit files are not written yet, so the unit cannot be found.
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Remove backup timer when disabled
+  when: not vault_backup.enabled
+  ansible.builtin.systemd:
+    name: vault-backup.timer
+    enabled: false
+    state: stopped
+  failed_when: false

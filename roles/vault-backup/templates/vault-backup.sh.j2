@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Managed by Ansible (vault-backup).
+# Runs on every vault node via systemd timer, but only the active node
+# takes a snapshot: followers cannot stream a complete snapshot
+# ("incomplete snapshot, unable to read SHA256SUMS.sealed file").
+set -euo pipefail
+umask 077
+
+export VAULT_ADDR="{{ 'https' if vault_backup.tls.enabled else 'http' }}://127.0.0.1:8200"
+{% if vault_backup.tls.enabled %}
+export VAULT_CACERT="{{ vault_backup.tls.ca }}"
+export VAULT_CLIENT_CERT="{{ vault_backup.tls.crt }}"
+export VAULT_CLIENT_KEY="{{ vault_backup.tls.key }}"
+CURL_TLS=(--cacert "$VAULT_CACERT" --cert "$VAULT_CLIENT_CERT" --key "$VAULT_CLIENT_KEY")
+{% else %}
+CURL_TLS=()
+{% endif %}
+export VAULT_CLIENT_TIMEOUT=600
+
+MOUNT="{{ vault_backup.mount }}"
+DIR="${MOUNT}/{{ vault_backup.subdir }}"
+RETENTION_DAYS={{ vault_backup.retention_days }}
+HOST="$(hostname -s)"
+
+ping_hc() {
+  [ -n "${HEALTHCHECK_URL:-}" ] || return 0
+  curl -fsS -m 10 -o /dev/null "${HEALTHCHECK_URL}${1:-}" || true
+}
+
+failed=0
+tmp=""
+cleanup() {
+  local rc=$?
+  [ -z "$tmp" ] || rm -f "$tmp"
+  if [ "$rc" -ne 0 ] && [ "$failed" -eq 1 ]; then ping_hc /fail; fi
+}
+trap cleanup EXIT
+
+# 200 = active. 429/472/473 = standby, nothing to do. Anything else is an error.
+code="$(curl -s -o /dev/null -w '%{http_code}' -m 10 "${CURL_TLS[@]}" "${VAULT_ADDR}/v1/sys/health" || true)"
+case "$code" in
+  200) ;;
+  429|472|473) echo "${HOST} is not the active node (health ${code}), skipping"; exit 0 ;;
+  *) echo "unexpected Vault health status '${code}'" >&2; exit 1 ;;
+esac
+
+failed=1
+
+# autofs mount: touching the path triggers it. With --ghost the directory exists
+# even when unmounted, so make sure it really is NFS before writing to it.
+ls "$MOUNT" >/dev/null 2>&1 || true
+case "$(stat -f -c %T "$MOUNT")" in
+  nfs*) ;;
+  *) echo "${MOUNT} is not an NFS mount, refusing to write" >&2; exit 1 ;;
+esac
+mkdir -p "$DIR"
+
+ts="$(date -u +%Y%m%dT%H%M%SZ)"
+final="${DIR}/vault-${ts}.snap"
+tmp="${final}.partial"
+
+echo "Taking snapshot on active node ${HOST}"
+vault operator raft snapshot save "$tmp"
+
+# A snapshot is a tar.gz; a complete one carries SHA256SUMS.sealed.
+[ -s "$tmp" ] || { echo "snapshot is empty" >&2; exit 1; }
+tar -tzf "$tmp" | grep -qx 'SHA256SUMS.sealed' || { echo "snapshot is incomplete" >&2; exit 1; }
+mv "$tmp" "$final"
+echo "Snapshot written: ${final} ($(stat -c %s "$final") bytes)"
+
+# Retention: only after a good snapshot exists.
+find "$DIR" -maxdepth 1 -name 'vault-*.snap' -mtime +"$RETENTION_DAYS" -print -delete
+
+# Keep the periodic backup token alive.
+vault token renew >/dev/null || echo "warning: could not renew backup token" >&2
+
+failed=0
+ping_hc
